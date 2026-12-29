@@ -21,20 +21,68 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate or extract FrameForge source files
+      - name: Setup Node.js (for source-export ZIP fallback)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Locate, extract, or generate FrameForge source files
         id: paths
         run: |
           $cs = Get-ChildItem -Recurse -Filter "FrameForgeOptimizer.cs" -File | Select-Object -First 1
+
           if (-not $cs) {
-            $zip = Get-ChildItem -Recurse -Filter "*.zip" -File | Select-Object -First 1
-            if ($zip) {
+            $zips = Get-ChildItem -Recurse -Filter "*.zip" -File
+            foreach ($zip in $zips) {
+              $dest = Join-Path "extracted" $zip.BaseName
               Write-Host "Extracting $($zip.FullName) ..."
-              Expand-Archive -Path $zip.FullName -DestinationPath "extracted" -Force
-              $cs = Get-ChildItem -Path "extracted" -Recurse -Filter "FrameForgeOptimizer.cs" -File | Select-Object -First 1
+              Expand-Archive -Path $zip.FullName -DestinationPath $dest -Force
+            }
+            $cs = Get-ChildItem -Recurse -Filter "FrameForgeOptimizer.cs" -File | Select-Object -First 1
+          }
+
+          if (-not $cs) {
+            $genFile = Get-ChildItem -Recurse -Filter "suiteGenerators.ts" -File | Select-Object -First 1
+            if ($genFile) {
+              Write-Host "Gerando arquivos Windows direto do codigo-fonte ($($genFile.FullName))..."
+              $projectRoot = Split-Path -Parent (Split-Path -Parent $genFile.Directory.FullName)
+              $outDir = Join-Path $PWD "generated_suite"
+              New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+              $scriptPath = Join-Path $projectRoot "_ff_gen.ts"
+              @'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { createDefaultSuiteConfig } from './src/lib/suiteData.ts';
+          import { buildSuiteArchiveFiles } from './src/lib/suiteGenerators.ts';
+          import { generateFrameForgeIco } from './src/lib/icoGenerator.ts';
+
+          const outDir = process.env.FF_OUT_DIR!;
+          fs.mkdirSync(outDir, { recursive: true });
+          const files = buildSuiteArchiveFiles(createDefaultSuiteConfig());
+          for (const f of files) {
+            const full = path.join(outDir, f.path);
+            fs.mkdirSync(path.dirname(full), { recursive: true });
+            fs.writeFileSync(full, f.content, 'utf8');
+          }
+          fs.writeFileSync(path.join(outDir, 'frameforge.ico'), generateFrameForgeIco());
+          console.log('Generated ' + files.length + ' suite files + frameforge.ico');
+          '@ | Set-Content -Path $scriptPath -Encoding utf8
+
+              $env:FF_OUT_DIR = $outDir
+              Push-Location $projectRoot
+              npx --yes tsx $scriptPath
+              $genExit = $LASTEXITCODE
+              Pop-Location
+              Remove-Item $scriptPath -Force -ErrorAction SilentlyContinue
+              if ($genExit -ne 0) { exit $genExit }
+
+              $cs = Get-ChildItem -Path $outDir -Recurse -Filter "FrameForgeOptimizer.cs" -File | Select-Object -First 1
             }
           }
+
           if (-not $cs) {
-            Write-Host "::error::FrameForgeOptimizer.cs ou .zip nao encontrado no repositorio."
+            Write-Host "::error::Nao encontrei FrameForgeOptimizer.cs nem src/lib/suiteGenerators.ts no repositorio."
             exit 1
           }
           $targetDir = $cs.Directory.FullName
