@@ -25,41 +25,28 @@ jobs:
         id: paths
         run: |
           $cs = Get-ChildItem -Recurse -Filter "FrameForgeOptimizer.cs" -File | Select-Object -First 1
-          $py = Get-ChildItem -Recurse -Filter "frameforge_optimizer.py" -File | Select-Object -First 1
-
-          if (-not $cs -and -not $py) {
+          if (-not $cs) {
             $zip = Get-ChildItem -Recurse -Filter "*.zip" -File | Select-Object -First 1
             if ($zip) {
               Write-Host "Extracting $($zip.FullName) ..."
               Expand-Archive -Path $zip.FullName -DestinationPath "extracted" -Force
               $cs = Get-ChildItem -Path "extracted" -Recurse -Filter "FrameForgeOptimizer.cs" -File | Select-Object -First 1
-              $py = Get-ChildItem -Path "extracted" -Recurse -Filter "frameforge_optimizer.py" -File | Select-Object -First 1
             }
           }
-
-          if (-not $cs -and -not $py) {
-            Write-Host "::error::Nenhum arquivo FrameForgeOptimizer.cs, frameforge_optimizer.py ou .zip foi encontrado no repositorio. Faca upload dos arquivos baixados do FrameForge."
+          if (-not $cs) {
+            Write-Host "::error::FrameForgeOptimizer.cs ou .zip nao encontrado no repositorio."
             exit 1
           }
-
-          $targetDir = if ($cs) { $cs.Directory.FullName } else { $py.Directory.FullName }
-          Write-Host "Source directory: $targetDir"
+          $targetDir = $cs.Directory.FullName
           "src=$targetDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Build Native C# EXE (csc.exe)
+      - name: Build Native C# Suite EXE (csc.exe)
         run: |
           $src = "${{ steps.paths.outputs.src }}"
-          $csFile = Join-Path $src "FrameForgeOptimizer.cs"
-          if (-not (Test-Path $csFile)) {
-            Write-Host "FrameForgeOptimizer.cs not found, skipping C# build."
-            exit 0
-          }
-
           $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           if (-not (Test-Path $csc)) {
             $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe"
           }
-
           $outExe = Join-Path $src "FrameForgeOptimizer.exe"
           $argsList = @(
             "/nologo",
@@ -67,70 +54,25 @@ jobs:
             "/optimize+",
             "/out:$outExe",
             "/r:System.dll",
+            "/r:System.Core.dll",
             "/r:System.Drawing.dll",
-            "/r:System.Windows.Forms.dll"
+            "/r:System.Windows.Forms.dll",
+            "/r:System.Management.dll"
           )
-
-          $icoFile = Join-Path $src "frameforge.ico"
-          if (Test-Path $icoFile) { $argsList += "/win32icon:$icoFile" }
-
-          $manifestFile = Join-Path $src "app.manifest"
-          if (Test-Path $manifestFile) { $argsList += "/win32manifest:$manifestFile" }
-
-          $argsList += $csFile
-
-          Write-Host "Running $csc ..."
+          $ico = Join-Path $src "frameforge.ico"
+          if (Test-Path $ico) { $argsList += "/win32icon:$ico" }
+          $manifest = Join-Path $src "app.manifest"
+          if (Test-Path $manifest) { $argsList += "/win32manifest:$manifest" }
+          $argsList += (Join-Path $src "FrameForgeOptimizer.cs")
           & $csc @argsList
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-          Write-Host "Built $outExe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Build Python EXE (PyInstaller)
-        run: |
-          $src = "${{ steps.paths.outputs.src }}"
-          $pyFile = Join-Path $src "frameforge_optimizer.py"
-          if (-not (Test-Path $pyFile)) {
-            Write-Host "frameforge_optimizer.py not found, skipping Python build."
-            exit 0
-          }
-
-          python -m pip install --upgrade pip pyinstaller
-          Push-Location $src
-          $pyArgs = @(
-            "-m", "PyInstaller",
-            "--noconfirm",
-            "--onefile",
-            "--noconsole",
-            "--uac-admin",
-            "--name=FrameForgeOptimizer_Py"
-          )
-          if (Test-Path "frameforge.ico") {
-            $pyArgs += "--icon=frameforge.ico"
-          }
-          $pyArgs += "frameforge_optimizer.py"
-
-          & python @pyArgs
-          if ($LASTEXITCODE -ne 0) {
-            Pop-Location
-            exit $LASTEXITCODE
-          }
-          Copy-Item "dist/FrameForgeOptimizer_Py.exe" "FrameForgeOptimizer_Py.exe" -Force
-          Pop-Location
-
-      - name: Package final ZIP with compiled EXE
+      - name: Package final Windows EXE ZIP
         run: |
           $src = "${{ steps.paths.outputs.src }}"
           New-Item -ItemType Directory -Path "release" -Force | Out-Null
-
           $include = @(
             "FrameForgeOptimizer.exe",
-            "FrameForgeOptimizer_Py.exe",
             "Optimize_Core.ps1",
             "Restore_Core.ps1",
             "RESTORE_DEFAULTS.bat",
@@ -138,21 +80,11 @@ jobs:
             "frameforge.ico",
             "START_HERE_README.txt"
           )
-
           $toPack = @()
-          foreach ($name in $include) {
-            $p = Join-Path $src $name
-            if (Test-Path $p) {
-              $toPack += $p
-              Write-Host "Adding: $name"
-            }
+          foreach ($n in $include) {
+            $p = Join-Path $src $n
+            if (Test-Path $p) { $toPack += $p }
           }
-
-          if ($toPack.Count -eq 0) {
-            Write-Host "::error::Nenhum arquivo gerado para empacotar."
-            exit 1
-          }
-
           Compress-Archive -Path $toPack -DestinationPath "release/FrameForge-Optimizer-Windows.zip" -Force
 
       - name: Upload EXE ZIP Artifact
